@@ -206,35 +206,50 @@ def compute_ltv(
     horizon_days: int = 365,
     discount_rate_monthly: float = 0.01,
 ) -> pd.DataFrame:
-    """
-    DCF LTV per customer.
-    monthly_spend × Σ_{t=1}^{T} retention_rate^t / (1+r)^t
-    """
+    
+    tx_df = tx_df.copy()
+    tx_df["customer_id"] = tx_df["customer_id"].astype(str)
+    
+    customers_copy = customers_df.copy()
+    customers_copy["customer_id"] = customers_copy["customer_id"].astype(str)
+
+    # 2. Monthly spend hisoblash
     monthly = (
         tx_df.groupby("customer_id")
         .apply(lambda g: g["amount"].sum() / max((g["day"].max() - g["day"].min()) / 30, 1))
         .rename("monthly_spend")
         .reset_index()
     )
+    monthly["customer_id"] = monthly["customer_id"].astype(str)
 
-    cust = customers_df[["customer_id", "churn_prob"]].copy()
+    # 3. Merging
+    cust = customers_copy[["customer_id", "churn_prob"]].copy()
     cust = cust.merge(monthly, on="customer_id", how="left")
     cust["monthly_spend"] = cust["monthly_spend"].fillna(0)
 
-    # Override with model churn probs if available
-    churn_probs_df = churn_probs.rename("model_churn_prob").reset_index()
+    # 4. Churn Series-ni tayyorlash va merge qilish
+    # Series indeksini ham string qilamiz
+    churn_probs_copy = churn_probs.copy()
+    churn_probs_copy.index = churn_probs_copy.index.astype(str)
+    
+    churn_probs_df = churn_probs_copy.rename("model_churn_prob").reset_index()
     churn_probs_df.columns = ["customer_id", "model_churn_prob"]
+    
     cust = cust.merge(churn_probs_df, on="customer_id", how="left")
     cust["effective_churn"] = cust["model_churn_prob"].fillna(cust["churn_prob"])
 
+    # 5. LTV calculation (DCF)
     T    = horizon_days // 30
     r    = discount_rate_monthly
     rows = []
+    
     for _, row in cust.iterrows():
         p_churn   = row["effective_churn"]
-        retention = 1 - p_churn
+        retention = 1.0 - p_churn
         spend     = row["monthly_spend"]
-        ltv       = sum(spend * (retention**t) / ((1 + r)**t) for t in range(1, T + 1))
+        
+        # DCF formulasi
+        ltv = sum(spend * (retention**t) / ((1 + r)**t) for t in range(1, T + 1))
         rows.append({"customer_id": row["customer_id"], "ltv": round(ltv, 2)})
 
     return pd.DataFrame(rows)
@@ -300,8 +315,12 @@ class BrainEngine:
 
         # Final model on all data
         self.model.fit(X, y, verbose=False)
-        self.explainer = shap.TreeExplainer(self.model)
-
+        try:
+            model_callable = lambda x: self.model.predict_proba(x)
+            self.explainer = shap.Explainer(model_callable, X)
+        except Exception as e:
+            print(f"SHAP ogohlantirishi: Explainer yaratilmadi, lekin model tayyor. Xato: {e}")
+            self.explainer = None
         self.feature_importance_df = pd.DataFrame({
             "feature":    self.feature_cols_used,
             "importance": self.model.feature_importances_,
@@ -323,13 +342,21 @@ class BrainEngine:
             shap_values = shap_values[1]
 
         top_drivers = []
-        for row in shap_values:
+        # SHAP qiymatlarini tekshirib, NumPy massiviga aylantiramiz
+        vals = getattr(shap_values, "values", shap_values)
+        
+        for row in vals:
+            # row ichidagi indekslarni topish
             top2_idx = np.argsort(np.abs(row))[-2:][::-1]
-            top_drivers.append(
-                " | ".join(
-                    f"{X.columns[i]}: {row[i]:+.3f}" for i in top2_idx
-                )
-            )
+            
+            parts = []
+            for i in top2_idx:
+                col_name = X.columns[i]
+                # row[i] massiv bo'lsa ham, skalyar bo'lsa ham uni tozalab olamiz
+                val = np.array(row[i]).ravel()[0] 
+                parts.append(f"{col_name}: {float(val):+.3f}")
+            
+            top_drivers.append(" | ".join(parts))
 
         return pd.DataFrame({
             "churn_prob":       proba,

@@ -21,6 +21,9 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+import warnings
+warnings.filterwarnings("ignore", category=RuntimeWarning)
+
 # ── path setup so src/ is importable without pip install ─────────
 ROOT = Path(__file__).parent
 sys.path.insert(0, str(ROOT / "src"))
@@ -52,8 +55,10 @@ def parse_args() -> argparse.Namespace:
 def main() -> None:
     args = parse_args()
 
-    n_customers = 1000 if args.fast else 5000
-    n_days      = 365  if args.fast else 730
+    # n_customers ni 1000 dan 2000 ga oshirdik
+    n_customers = 2000 if args.fast else 5000
+    # n_days ni 365 dan 450 ga oshirdik (Survival model uchun muhim)
+    n_days      = 450  if args.fast else 730
     n_steps     = 252  if args.fast else 504
 
     log.info("=" * 65)

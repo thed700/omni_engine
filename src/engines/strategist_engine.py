@@ -120,67 +120,70 @@ class StrategistEngine:
     # ─────────────────────────────────────────────
 
     def fit_survival(
-        self, rfm: pd.DataFrame, quant_features: pd.DataFrame
-    ) -> pd.DataFrame:
-        """
-        Fit Cox PH model, attach hazard + median survival predictions.
+            self, rfm: pd.DataFrame, quant_features: pd.DataFrame
+        ) -> pd.DataFrame:
+            # Join all covariates
+            available_covs = [c for c in COX_COVARIATES if c in quant_features.columns]
+            merged = rfm.merge(
+                self.customers[["customer_id", "churned", "join_day"]],
+                on="customer_id",
+                how="left",
+            ).merge(
+                quant_features[["customer_id"] + available_covs],
+                on="customer_id",
+                how="left",
+            )
 
-        Returns rfm DataFrame enriched with:
-          churn_hazard, median_survival, survival_30d/60d/90d/180d
-        """
-        # Join all covariates
-        available_covs = [c for c in COX_COVARIATES if c in quant_features.columns]
-        merged = rfm.merge(
-            self.customers[["customer_id", "churned", "join_day"]],
-            on="customer_id",
-            how="left",
-        ).merge(
-            quant_features[["customer_id"] + available_covs],
-            on="customer_id",
-            how="left",
-        )
+            merged["duration"] = (self.snapshot - merged["join_day"]).clip(lower=1)
+            cox_cols = ["duration", "churned"] + available_covs
+            cox_df   = merged[cox_cols].dropna().copy()
 
-        merged["duration"] = (self.snapshot - merged["join_day"]).clip(lower=1)
+            # Z-score normalise
+            for col in available_covs:
+                mu  = cox_df[col].mean()
+                std = cox_df[col].std()
+                cox_df[col] = (cox_df[col] - mu) / (std + 1e-9)
 
-        cox_cols = ["duration", "churned"] + available_covs
-        cox_df   = merged[cox_cols].dropna().copy()
+            # Xavfsiz Fit qilish bloki
+            try:
+                self.cox.fit(cox_df, duration_col="duration", event_col="churned", show_progress=False)
+                self._fitted = True
+                c_index = self.cox.concordance_index_
+                summary_str = self.cox.summary[["coef", "exp(coef)", "p"]].to_string()
+            except Exception as e:
+                logger.warning(f"Cox PH fit failed: {e}. Using fallback values.")
+                self._fitted = False
+                c_index = 0.5  # Random guess darajasida
+                summary_str = "No summary available (model failed)"
 
-        # Z-score normalise covariates for Cox stability
-        for col in available_covs:
-            mu  = cox_df[col].mean()
-            std = cox_df[col].std()
-            cox_df[col] = (cox_df[col] - mu) / (std + 1e-9)
+            self._available_covs = available_covs
+            self._cox_mu         = merged[available_covs].mean()
+            self._cox_std        = merged[available_covs].std()
 
-        self.cox.fit(cox_df, duration_col="duration", event_col="churned",
-                     show_progress=False)
-        self._fitted         = True
-        self._available_covs = available_covs
-        self._cox_mu         = merged[available_covs].mean()
-        self._cox_std        = merged[available_covs].std()
+            logger.info("Cox PH fitted | C-index: %.4f\n%s", c_index, summary_str)
 
-        logger.info(
-            "Cox PH fitted | C-index: %.4f\n%s",
-            self.cox.concordance_index_,
-            self.cox.summary[["coef", "exp(coef)", "p"]].to_string(),
-        )
+            # Bashorat qilish qismi
+            X_pred = merged[available_covs].fillna(0).copy()
+            for col in available_covs:
+                X_pred[col] = (X_pred[col] - self._cox_mu[col]) / (self._cox_std[col] + 1e-9)
 
-        # Predict on full merged set
-        X_pred = merged[available_covs].fillna(0).copy()
-        for col in available_covs:
-            X_pred[col] = (X_pred[col] - self._cox_mu[col]) / (self._cox_std[col] + 1e-9)
+            if self._fitted:
+                merged["churn_hazard"]    = self.cox.predict_partial_hazard(X_pred).values
+                merged["median_survival"] = self.cox.predict_median(X_pred).values
+                sf = self.cox.predict_survival_function(X_pred)
+                for horizon in [30, 60, 90, 180]:
+                    idx = sf.index.searchsorted(horizon, side="left")
+                    idx = min(idx, len(sf) - 1)
+                    merged[f"survival_{horizon}d"] = sf.iloc[idx].values
+            else:
+                # Model ishlamasa, default qiymatlar (loyihani buzmaslik uchun)
+                merged["churn_hazard"]    = 1.0
+                merged["median_survival"] = 365.0
+                for h in [30, 60, 90, 180]:
+                    merged[f"survival_{h}d"] = 0.95 # Taxminan 95% qoladi
 
-        merged["churn_hazard"]    = self.cox.predict_partial_hazard(X_pred).values
-        merged["median_survival"] = self.cox.predict_median(X_pred).values
-
-        # Survival probabilities at fixed horizons
-        sf = self.cox.predict_survival_function(X_pred)
-        for horizon in [30, 60, 90, 180]:
-            idx = sf.index.searchsorted(horizon, side="left")
-            idx = min(idx, len(sf) - 1)
-            merged[f"survival_{horizon}d"] = sf.iloc[idx].values
-
-        merged["churn_risk_score"] = 1.0 - merged["survival_90d"].fillna(0.5)
-        return merged
+            merged["churn_risk_score"] = 1.0 - merged["survival_90d"].fillna(0.5)
+            return merged
 
     # ─────────────────────────────────────────────
     # Revenue at Risk
