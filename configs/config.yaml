@@ -1,0 +1,42 @@
+data:
+  n_customers: 5000
+  n_days: 730
+  market_assets: ["AAPL", "MSFT", "BTC", "ETH"]
+  seed: 42
+  gbm:
+    mu: 0.15
+    sigma: 0.30
+    S0: 100.0
+    dt: 0.003968  # 1/252
+
+rfm:
+  recency_bins: 5
+  frequency_bins: 5
+  monetary_bins: 5
+  snapshot_day: 730
+
+survival:
+  duration_col: "duration"
+  event_col: "churned"
+  penalizer: 0.1
+  predict_horizons: [30, 60, 90, 180]
+
+xgboost:
+  n_estimators: 400
+  max_depth: 6
+  learning_rate: 0.05
+  subsample: 0.8
+  colsample_bytree: 0.8
+  scale_pos_weight: 3.0
+  tree_method: "hist"
+  random_state: 42
+
+revenue_at_risk:
+  fbeta_beta: 2.0
+  churn_window_days: 90
+  ltv_horizon_days: 365
+  retention_budget_pct: 0.15
+
+dashboard:
+  host: "0.0.0.0"
+  port: 8050
